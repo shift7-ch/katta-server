@@ -222,8 +222,8 @@ public class KattaTokenExchangeIT {
 				assertTrue(jwt.getJSONObject("realm_access").getJSONArray("roles").toList().contains("create-vaults"));
 
 				assertNotNull(jwt.get("resource_access"));
-				// "roles" scope adds client scopes to "resource_access.<clientId>.roles"
-				assertTrue(jwt.getJSONObject("resource_access").getJSONObject("cryptomatorvaults").getJSONArray("roles").toList().contains("blup"));
+				// "roles" scope adds client roles to "resource_access.<clientId>.roles", but only those within the client's scope: with "fullScopeAllowed": false, the roles of cryptomatorvaults are not
+				assertFalse(jwt.getJSONObject("resource_access").has("cryptomatorvaults"));
 
 				assertEquals(aliceId, jwt.getString("sub"));
 

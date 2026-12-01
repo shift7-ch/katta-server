@@ -219,7 +219,8 @@
     {
       "client": "cryptomator",
       "roles": [
-        "user"
+        "user",
+        "create-vaults"
       ]
     },
     {

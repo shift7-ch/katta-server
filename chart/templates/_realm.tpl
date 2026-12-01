@@ -99,7 +99,10 @@
     {
       "client": "cryptomator",
       "roles": [
-        "user"
+        "user",
+        {{- /* / katta start addition: the desktop client creates vaults */}}
+        "create-vaults"
+        {{- /* \ katta end addition */}}
       ]
     }
   ],
