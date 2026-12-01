@@ -88,7 +88,7 @@ services:
   # `QUARKUS_OIDC_TOKEN_ISSUER` of the `hub` service at your instance and import the realm that the `helm template` command of `keycloak-realm` renders there (https://www.keycloak.org/server/importExport).
   # The secret of the `cryptomatorhub-system` client must equal `HUB_KEYCLOAK_SYSTEM_CLIENT_SECRET`, and Keycloak's origin must be in the `connect-src` of Hub's Content Security Policy.
   keycloak:
-    image: ghcr.io/shift7-ch/keycloak:26.8.1
+    image: ghcr.io/shift7-ch/keycloak:26.8.2
     command: start --optimized --import-realm
     environment:
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
