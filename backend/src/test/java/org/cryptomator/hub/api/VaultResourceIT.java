@@ -37,6 +37,7 @@ import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -65,13 +66,17 @@ import org.keycloak.representations.idm.RoleRepresentation;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyPairGenerator;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.interfaces.ECPrivateKey;
 import java.security.spec.ECGenParameterSpec;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -81,6 +86,7 @@ import static io.restassured.RestAssured.when;
 import static org.hamcrest.CoreMatchers.hasItems;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.not;
+import static org.hamcrest.CoreMatchers.nullValue;
 import static org.hamcrest.Matchers.comparesEqualTo;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -190,11 +196,10 @@ public class VaultResourceIT {
 		private static final String VALID_AUTH_PUB = "base64";
 		private static final String VALID_AUTH_PRI = "base64";
 		private static final String VALID_UVF_METADATA_FILE = "{json}";
-		private static final String VALID_UVF_RECOVERY_KEY = "base64";
 
 		@Test
 		void testValidDto() {
-			var dto = new VaultResource.VaultDto(VALID_ID, VALID_NAME, Instant.parse("2020-02-20T20:20:20Z"), "foobarbaz", false, 0, Map.of(), VALID_UVF_METADATA_FILE, VALID_UVF_RECOVERY_KEY, VALID_MASTERKEY, 8, VALID_SALT, VALID_AUTH_PUB, VALID_AUTH_PRI);
+			var dto = new VaultResource.VaultDto(VALID_ID, VALID_NAME, Instant.parse("2020-02-20T20:20:20Z"), "foobarbaz", false, 0, Map.of(), Vault.Format.UVF, VALID_UVF_METADATA_FILE, VALID_MASTERKEY, 8, VALID_SALT, VALID_AUTH_PUB, VALID_AUTH_PRI);
 			var violations = validator.validate(dto);
 			MatcherAssert.assertThat(violations, Matchers.empty());
 		}
@@ -376,10 +381,10 @@ public class VaultResourceIT {
 		@Test
 		@DisplayName("GET /vaults/users-requiring-access-grant?wait=0 returns 200 with decryptable pending member user997 on vault2")
 		void testGetUsersRequiringAccessGrant() {
-			// user1 holds a token for vault2 (V9999), so it can re-share and sees vault2's pending members. The Web-of-Trust
-			// decision is left to the client, so no trust setup is needed. user997 (group1, member of vault2) has an ecdh key
-			// but no token yet, so it is pending. user998 (also group1) has no ecdh key. user999 is a member via group1 but an
-			// owner via group2, and owners are never granted automatically. We don't assert the total vault count: other
+			// user1 holds a token for vault2 (V9999) and has access to it, so it can re-share and sees vault2's pending members.
+			// The Web-of-Trust decision is left to the client, so no trust setup is needed. user997 (group1, member of vault2) has
+			// an ecdh key but no token yet, so it is pending. user998 (also group1) has no ecdh key. user999 is a member via group1
+			// but an owner via group2, and owners are never granted automatically. We don't assert the total vault count: other
 			// tests may leave vaults around.
 			given().queryParam("wait", 0)
 					.when().get("/vaults/users-requiring-access-grant")
@@ -387,6 +392,32 @@ public class VaultResourceIT {
 					.body("'7e57c0de-0000-4000-8000-000100002222'", hasItems("user997"))
 					.body("'7e57c0de-0000-4000-8000-000100002222'", not(hasItems("user998")))
 					.body("'7e57c0de-0000-4000-8000-000100002222'", not(hasItems("user999")));
+		}
+
+		@Test
+		@DisplayName("GET /vaults/users-requiring-access-grant?wait=0 omits vaults user1 holds a token for but has no access to")
+		void testGetUsersRequiringAccessGrantWithoutAccess() throws SQLException {
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				s.execute("""
+						INSERT INTO "vault" ("id", "name", "description", "creation_time", "archived", "format")
+						VALUES ('7E57C0DE-0000-4000-8000-00010000CCCC', 'Vault C', 'This is a testvault.', '2020-02-20 20:20:20', FALSE, 'VAULT_FORMAT_8');
+						INSERT INTO "vault_access" ("vault_id", "authority_id", "role")
+						VALUES ('7E57C0DE-0000-4000-8000-00010000CCCC', 'user999', 'MEMBER');
+						INSERT INTO "access_token" ("user_id", "vault_id", "vault_masterkey")
+						VALUES ('user1', '7E57C0DE-0000-4000-8000-00010000CCCC', 'jwe.jwe.jwe.vaultC.user1');
+						""");
+			}
+
+			given().queryParam("wait", 0)
+					.when().get("/vaults/users-requiring-access-grant")
+					.then().statusCode(200)
+					.body("'7e57c0de-0000-4000-8000-00010000cccc'", nullValue());
+
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				s.execute("""
+						DELETE FROM "vault" WHERE "id" = '7E57C0DE-0000-4000-8000-00010000CCCC';
+						""");
+			}
 		}
 
 		@Test
@@ -430,10 +461,19 @@ public class VaultResourceIT {
 			}
 
 			@Test
-			@DisplayName("GET /vaults/7E57C0DE-0000-4000-8000-000100001111/keys/legacyDevice2 returns 403")
+			@DisplayName("GET /vaults/7E57C0DE-0000-4000-8000-000100001111/keys/legacyDevice2 returns 403 and creates audit log without device")
 			void testUnlock4() {
 				when().get("/vaults/{vaultId}/keys/{deviceId}", "7E57C0DE-0000-4000-8000-000100001111", "legacyDevice2")
 						.then().statusCode(403);
+
+				Mockito.verify(eventLogger).logVaultKeyRetrieved(
+						any(),
+						eq("user1"),
+						eq(UUID.fromString("7E57C0DE-0000-4000-8000-000100001111")),
+						eq(VaultKeyRetrievedEvent.Result.UNAUTHORIZED),
+						anyString(),
+						isNull()
+				);
 			}
 
 			@Test
@@ -467,7 +507,7 @@ public class VaultResourceIT {
 		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100003333 returns 403 for missing role")
 		void testCreateVaultWithMissingRole() {
 			var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100003333");
-			var vaultDto = new VaultResource.VaultDto(uuid, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 3", false, 0, Map.of(), "uvfMetadata3", "uvfKeySet3", "masterkey3", 42, "NaCl", "authPubKey3", "authPrvKey3");
+			var vaultDto = new VaultResource.VaultDto(uuid, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 3", false, 0, Map.of(), Vault.Format.UVF, "uvfMetadata3", "masterkey3", 42, "NaCl", "authPubKey3", "authPrvKey3");
 
 			given().contentType(ContentType.JSON).body(vaultDto)
 					.when().put("/vaults/{vaultId}", "7E57C0DE-0000-4000-8000-000100003333")
@@ -488,10 +528,10 @@ public class VaultResourceIT {
 
 		@Test
 		@Order(1)
-		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100003333 returns 201")
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100003333 returns 201 ignoring body id")
 		void testCreateVault1() {
-			var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100003333");
-			var vaultDto = new VaultResource.VaultDto(uuid, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 3", false, 0, Map.of(), "uvfMetadata3", "uvfKeySet3", "masterkey3", 42, "NaCl", "authPubKey3", "authPrvKey3");
+			var bodyId = UUID.fromString("7E57C0DE-0000-4000-8000-000100007777");
+			var vaultDto = new VaultResource.VaultDto(bodyId, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 3", false, 0, Map.of(), Vault.Format.UVF, "uvfMetadata3", "masterkey3", 42, "NaCl", "authPubKey3", "authPrvKey3");
 
 			given().contentType(ContentType.JSON).body(vaultDto)
 					.when().put("/vaults/{vaultId}", "7E57C0DE-0000-4000-8000-000100003333")
@@ -499,7 +539,22 @@ public class VaultResourceIT {
 					.body("id", equalToIgnoringCase("7E57C0DE-0000-4000-8000-000100003333"))
 					.body("name", equalTo("My Vault"))
 					.body("description", equalTo("Test vault 3"))
-					.body("archived", equalTo(false));
+					.body("archived", equalTo(false))
+					.body("format", equalTo("UVF"))
+					.body("uvfMetadataFile", equalTo("uvfMetadata3"));
+		}
+
+		@ParameterizedTest(name = "format {0} with uvfMetadataFile {1}")
+		@Order(1)
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100008888 returns 400 if the format contradicts the presence of a UVF metadata file")
+		@CsvSource(value = {"UVF, ", "VAULT_FORMAT_8, uvfMetadata8"})
+		void testCreateVaultWithContradictingFormat(Vault.Format format, String uvfMetadataFile) {
+			var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100008888");
+			var vaultDto = new VaultResource.VaultDto(uuid, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 8", false, 0, Map.of(), format, uvfMetadataFile, null, null, null, null, null);
+
+			given().contentType(ContentType.JSON).body(vaultDto)
+					.when().put("/vaults/{vaultId}", "7E57C0DE-0000-4000-8000-000100008888")
+					.then().statusCode(400);
 		}
 
 		@Test
@@ -524,10 +579,10 @@ public class VaultResourceIT {
 
 		@Test
 		@Order(1)
-		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100004444 returns 201 ignoring archived flag")
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100004444 returns 201 ignoring archived flag and implying the format if not given")
 		void testCreateVault3() {
 			var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100004444");
-			var vaultDto = new VaultResource.VaultDto(uuid, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 4", true, 0, Map.of(), "uvfMetadata4", "uvfKeySet4", "masterkey4", 42, "NaCl", "authPubKey4", "authPrvKey4");
+			var vaultDto = new VaultResource.VaultDto(uuid, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 4", true, 0, Map.of(), null, null, "masterkey4", 42, "NaCl", "authPubKey4", "authPrvKey4");
 
 			given().contentType(ContentType.JSON).body(vaultDto)
 					.when().put("/vaults/{vaultId}", "7E57C0DE-0000-4000-8000-000100004444")
@@ -535,15 +590,17 @@ public class VaultResourceIT {
 					.body("id", equalToIgnoringCase("7E57C0DE-0000-4000-8000-000100004444"))
 					.body("name", equalTo("My Vault"))
 					.body("description", equalTo("Test vault 4"))
-					.body("archived", equalTo(false));
+					.body("archived", equalTo(false))
+					.body("format", equalTo("VAULT_FORMAT_8"))
+					.body("uvfMetadataFile", nullValue());
 		}
 
 		@Test
 		@Order(2)
-		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100003333 returns 200, updating only name and description (archived flag ignored)")
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100003333 returns 200, updating only name and description (archived flag, format and UVF metadata file ignored)")
 		void testUpdateVault() {
 			var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100003333");
-			var vaultDto = new VaultResource.VaultDto(uuid, "VaultUpdated", Instant.parse("2222-11-11T11:11:11Z"), "Vault updated.", true, 0, Map.of(), "doNotUpdate", "doNotUpdate", "doNotUpdate", 27, "doNotUpdate", "doNotUpdate", "doNotUpdate");
+			var vaultDto = new VaultResource.VaultDto(uuid, "VaultUpdated", Instant.parse("2222-11-11T11:11:11Z"), "Vault updated.", true, 0, Map.of(), Vault.Format.VAULT_FORMAT_8, "doNotUpdate", "doNotUpdate", 27, "doNotUpdate", "doNotUpdate", "doNotUpdate");
 			given().contentType(ContentType.JSON)
 					.body(vaultDto)
 					.when().put("/vaults/{vaultId}", "7E57C0DE-0000-4000-8000-000100003333")
@@ -552,7 +609,121 @@ public class VaultResourceIT {
 					.body("name", equalTo("VaultUpdated"))
 					.body("description", equalTo("Vault updated."))
 					.body("archived", equalTo(false))
-					.body("creationTime", not("2222-11-11T11:11:11Z"));
+					.body("creationTime", not("2222-11-11T11:11:11Z"))
+					.body("format", equalTo("UVF"))
+					.body("uvfMetadataFile", equalTo("uvfMetadata3"));
+		}
+
+	}
+
+	@Nested
+	@DisplayName("As vault owner user1, replacing vault.uvf")
+	@TestSecurity(user = "User Name 1", roles = {"user"})
+	@OidcSecurity(claims = {
+			@Claim(key = "sub", value = "user1")
+	})
+	class ReplaceUvfMetadata {
+
+		private static final String VAULT_ID = "7E57C0DE-0000-4000-8000-00010000DDDD";
+		private static final String CURRENT_FILE = "{\"protected\":\"current\"}";
+
+		@BeforeEach
+		void setup() throws SQLException {
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				s.execute("""
+						INSERT INTO "vault" ("id", "name", "description", "creation_time", "archived", "format", "uvf_metadata_file")
+						VALUES ('%1$s', 'Vault D', 'This is a UVF testvault.', '2020-02-20 20:20:20', FALSE, 'UVF', '%2$s');
+						INSERT INTO "vault_access" ("vault_id", "authority_id", "role")
+						VALUES ('%1$s', 'user1', 'OWNER'), ('%1$s', 'user2', 'MEMBER');
+						INSERT INTO "access_token" ("user_id", "vault_id", "vault_masterkey")
+						VALUES ('user1', '%1$s', 'jwe.jwe.jwe.vaultD.user1'), ('user2', '%1$s', 'jwe.jwe.jwe.vaultD.user2');
+						""".formatted(VAULT_ID, CURRENT_FILE));
+			}
+		}
+
+		@AfterEach
+		void teardown() throws SQLException {
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				s.execute("""
+						DELETE FROM "vault" WHERE "id" = '%s';
+						""".formatted(VAULT_ID));
+			}
+		}
+
+		private static String digest(String file) throws NoSuchAlgorithmException {
+			var digest = MessageDigest.getInstance("SHA-256").digest(file.getBytes(StandardCharsets.UTF_8));
+			return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+		}
+
+		private Map<String, String> storedState() throws SQLException {
+			var result = new HashMap<String, String>();
+			try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+				try (var rs = s.executeQuery("SELECT \"uvf_metadata_file\" FROM \"vault\" WHERE \"id\" = '%s'".formatted(VAULT_ID))) {
+					rs.next();
+					result.put("vault.uvf", rs.getString(1));
+				}
+				try (var rs = s.executeQuery("SELECT \"user_id\", \"vault_masterkey\" FROM \"access_token\" WHERE \"vault_id\" = '%s'".formatted(VAULT_ID))) {
+					while (rs.next()) {
+						result.put(rs.getString(1), rs.getString(2));
+					}
+				}
+			}
+			return result;
+		}
+
+		@Test
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-00010000DDDD/uvf returns 204, replacing vault.uvf and all access tokens")
+		void testReplace() throws Exception {
+			var body = Map.of("previousUvfMetadataFileDigest", digest(CURRENT_FILE), "uvfMetadataFile", "{\"protected\":\"new\"}", "accessTokens", Map.of("user1", "jwe.jwe.jwe.vaultD.newUser1"));
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}/uvf", VAULT_ID)
+					.then().statusCode(204);
+
+			Assertions.assertEquals(Map.of("vault.uvf", "{\"protected\":\"new\"}", "user1", "jwe.jwe.jwe.vaultD.newUser1"), storedState(), "user2's token for the previous key material is gone");
+		}
+
+		@Test
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-00010000DDDD/uvf returns 409 and changes nothing if vault.uvf has been changed in the meantime")
+		void testReplaceStale() throws Exception {
+			var before = storedState();
+			var body = Map.of("previousUvfMetadataFileDigest", digest("{\"protected\":\"outdated\"}"), "uvfMetadataFile", "{\"protected\":\"new\"}", "accessTokens", Map.of("user1", "jwe.jwe.jwe.vaultD.newUser1"));
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}/uvf", VAULT_ID)
+					.then().statusCode(409);
+
+			Assertions.assertEquals(before, storedState());
+		}
+
+		@Test
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-00010000DDDD/uvf returns 400 for an empty set of access tokens")
+		void testReplaceWithoutTokens() throws Exception {
+			var body = Map.of("previousUvfMetadataFileDigest", digest(CURRENT_FILE), "uvfMetadataFile", "{\"protected\":\"new\"}", "accessTokens", Map.of());
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}/uvf", VAULT_ID)
+					.then().statusCode(400);
+		}
+
+		@Test
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100001111/uvf returns 400 for a Vault Format 8 vault")
+		void testReplaceVaultFormat8() throws Exception {
+			var body = Map.of("previousUvfMetadataFileDigest", digest(CURRENT_FILE), "uvfMetadataFile", "{\"protected\":\"new\"}", "accessTokens", Map.of("user1", "jwe.jwe.jwe.vault1.newUser1"));
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}/uvf", "7E57C0DE-0000-4000-8000-000100001111")
+					.then().statusCode(400);
+		}
+
+		@Test
+		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100002222/uvf returns 403 for a mere member")
+		void testReplaceAsMember() throws Exception {
+			var body = Map.of("previousUvfMetadataFileDigest", digest(CURRENT_FILE), "uvfMetadataFile", "{\"protected\":\"new\"}", "accessTokens", Map.of("user1", "jwe.jwe.jwe.vault2.newUser1"));
+
+			given().contentType(ContentType.JSON).body(body)
+					.when().put("/vaults/{vaultId}/uvf", "7E57C0DE-0000-4000-8000-000100002222")
+					.then().statusCode(403);
 		}
 
 	}
@@ -675,6 +846,17 @@ public class VaultResourceIT {
 		}
 
 		@Test
+		@DisplayName("POST /vaults/7E57C0DE-0000-4000-8000-000100002222/access-tokens/auto returns 402 if license seats are exceeded")
+		void testAutoGrantExceedingSeats() {
+			var entitlements = HubLicenseEntitlements.create().withSeats(1L);
+			Mockito.doReturn(entitlements).when(licenseHolder).getEntitlements();
+
+			given().contentType(ContentType.JSON).body(Map.of("user997", "jwe.jwe.jwe.vault2.user997"))
+					.when().post("/vaults/{vaultId}/access-tokens/auto", "7E57C0DE-0000-4000-8000-000100002222")
+					.then().statusCode(402);
+		}
+
+		@Test
 		@DisplayName("POST /vaults/7E57C0DE-0000-4000-8000-000100002222/access-tokens/auto returns 400 for user998 (not awaiting a grant: no public key)")
 		void testAutoGrantToNonPending() {
 			// user998 is in group1 (member of vault2) but has no public key, so it is not awaiting a grant and must be rejected.
@@ -697,7 +879,7 @@ public class VaultResourceIT {
 		@CsvSource(nullValues = "null", value = {"true,true", "true,false", "false,true", "false,false", "true,null", "null,true", "null,null"})
 		public void test(final Boolean minio, final Boolean aws) {
 			var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100008888");
-			var vaultDto = new VaultResource.VaultDto(uuid, "VaultUpdated", Instant.parse("2222-11-11T11:11:11Z"), "Vault updated.", true, 0, Map.of(), "Rainbow", "Rainbow", "Rainbow", 27, "Rainbow", "Rainbow", "Rainbow");
+			var vaultDto = new VaultResource.VaultDto(uuid, "VaultUpdated", Instant.parse("2222-11-11T11:11:11Z"), "Vault updated.", true, 0, Map.of(), Vault.Format.UVF, "Rainbow", "Rainbow", 27, "Rainbow", "Rainbow", "Rainbow");
 			given().contentType(ContentType.JSON)
 					.body(vaultDto)
 					.queryParam("minio", minio)
@@ -1147,6 +1329,7 @@ public class VaultResourceIT {
 						Vault v = new Vault();
 						v.setId(UUID.fromString("7E57C0DE-0000-4000-8000-000100009999"));
 						v.setName("ownership-test-vault");
+						v.setFormat(Vault.Format.VAULT_FORMAT_8);
 						v.setCreationTime(Instant.now());
 						v.setAuthenticationPublicKey(Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded()));
 						vaultRepo.persist(v);
@@ -1368,7 +1551,7 @@ public class VaultResourceIT {
 		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100001111 returns 403 for admin updating vault they don't own")
 		void testAdminCannotUpdateVaultTheyDontOwn() {
 			var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100001111");
-			var vaultDto = new VaultResource.VaultDto(uuid, "Vault 1", Instant.parse("2020-02-20T20:20:20Z"), "This is a testvault.", true, 0, Map.of(), "uvfMetadata1", "uvfKeySet1", "masterkey1", 42, "salt1", "authPubKey1", "authPrvKey1");
+			var vaultDto = new VaultResource.VaultDto(uuid, "Vault 1", Instant.parse("2020-02-20T20:20:20Z"), "This is a testvault.", true, 0, Map.of(), Vault.Format.UVF, "uvfMetadata1", "masterkey1", 42, "salt1", "authPubKey1", "authPrvKey1");
 
 			given().contentType(ContentType.JSON).body(vaultDto)
 					.when().put("/vaults/{vaultId}", "7E57C0DE-0000-4000-8000-000100001111")
@@ -1380,7 +1563,7 @@ public class VaultResourceIT {
 		@DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100005555 returns 403 for admin creating vault without create-vaults role")
 		void testAdminCannotCreateVaultWithoutCreateVaultsRole() {
 			var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100005555");
-			var vaultDto = new VaultResource.VaultDto(uuid, "New Vault", Instant.parse("2112-12-21T21:12:21Z"), "Should not be created", false, 0, Map.of(), "uvfMetadata5", "uvfKeySet5", "masterkey5", 42, "NaCl", "authPubKey5", "authPrvKey5");
+			var vaultDto = new VaultResource.VaultDto(uuid, "New Vault", Instant.parse("2112-12-21T21:12:21Z"), "Should not be created", false, 0, Map.of(), Vault.Format.UVF, "uvfMetadata5", "masterkey5", 42, "NaCl", "authPubKey5", "authPrvKey5");
 
 			given().contentType(ContentType.JSON).body(vaultDto)
 					.when().put("/vaults/{vaultId}", "7E57C0DE-0000-4000-8000-000100005555")

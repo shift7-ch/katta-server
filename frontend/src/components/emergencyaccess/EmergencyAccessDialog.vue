@@ -170,7 +170,7 @@ import { base64 } from '@scure/base';
 import * as R from 'remeda';
 import { computed, reactive, ref, Ref, toRaw, useId, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import backend, { AccessGrant, ActivatedUser, AuthorityDto, didCompleteSetup, GroupDto, MemberDto, PaymentRequiredError, RecoveredKeyShareDto, RecoveryProcessChangeCouncil, RecoveryProcessDto, RecoveryProcessSetNewOwner, SettingsDto, TrustDto, UserDto, VaultDto, VaultRole } from '../../common/backend';
+import backend, { AccessGrant, ActivatedUser, AuthorityDto, didCompleteSetup, GroupDto, isUvfVault, MemberDto, PaymentRequiredError, RecoveredKeyShareDto, RecoveryProcessChangeCouncil, RecoveryProcessDto, RecoveryProcessSetNewOwner, SettingsDto, TrustDto, UserDto, VaultDto, VaultRole } from '../../common/backend';
 import { AccessTokenProducing, asPublicKey, UserKeys } from '../../common/crypto';
 import { EmergencyAccess } from '../../common/emergencyaccess';
 import { ECDSA_P384, JWT, JWTHeader } from '../../common/jwt';
@@ -186,7 +186,8 @@ import ProcessAbortDialog from './ProcessAbortDialog.vue';
 import SegmentRing from './SegmentRing.vue';
 import type { MultiUserSelectExpose } from '../MultiUserSelectInputGroup.vue';
 import { VaultFormat8 } from '../../common/vaultFormat8';
-import { UniversalVaultFormat } from '../../common/universalVaultFormat';
+import { absBackendBaseURL } from '../../common/config';
+import { UniversalVaultFormat, VaultRollbackError } from '../../common/universalVaultFormat';
 
 const { t, d } = useI18n({ useScope: 'global' });
 
@@ -516,6 +517,8 @@ const initialFocus = computed(() => phase.value === 'start' && processType.value
 const errorMessage = computed(() => {
   if (onError.value instanceof PaymentRequiredError) {
     return t('vaultDetails.error.licenseViolated');
+  } else if (onError.value instanceof VaultRollbackError) {
+    return `${t('vaultRollbackWarning.title')} ${t('vaultRollbackWarning.description')}`;
   } else if (onError.value) {
     return t('common.unexpectedError', [onError.value.message]);
   } else if (phase.value === 'start' && conflictingProcessExists.value) {
@@ -851,8 +854,8 @@ async function completeRecovery() {
       emit('updated');
       showSuccess.value = true;
     } else if (process.type === 'CHANGE_PERMISSIONS') {
-      const vaultKeys: AccessTokenProducing = props.vault.uvfMetadataFile
-        ? await UniversalVaultFormat.recover(props.vault.uvfMetadataFile, recoveredKey)
+      const vaultKeys: AccessTokenProducing = isUvfVault(props.vault)
+        ? await UniversalVaultFormat.recoverVault(props.vault, recoveredKey)
         : await VaultFormat8.recover(recoveredKey);
 
       const pending = pendingPermissionChange.value;
@@ -891,7 +894,15 @@ async function commitPermissionChange(prepared: PreparedPermissionChange) {
         return { userId: u.id, token: jwe };
       })
     );
-    if (accessGrants.length > 0) {
+    if (prepared.vaultKeys instanceof UniversalVaultFormat && isUvfVault(props.vault)) {
+      // the recovered vault has a new member key (and seed), so its metadata file is replaced along with all access tokens:
+      if (accessGrants.length === 0) {
+        throw new Error('No recipients for the recovered vault.'); // unreachable: the new membership has at least one owner
+      }
+      const uvfMetadataFile = await prepared.vaultKeys.createMetadataFile(absBackendBaseURL, props.vault);
+      await backend.vaults.replaceUvfMetadata(props.vault.id, props.vault.uvfMetadataFile, uvfMetadataFile, ...accessGrants);
+      await prepared.vaultKeys.pinSeeds(props.vault.id);
+    } else if (accessGrants.length > 0) {
       await backend.vaults.grantAccess(props.vault.id, ...accessGrants);
     }
 

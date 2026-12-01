@@ -6,6 +6,7 @@ import com.auth0.jwt.exceptions.JWTVerificationException;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.narayana.jta.QuarkusTransaction;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import io.vertx.core.http.HttpServerRequest;
 import jakarta.annotation.security.RolesAllowed;
@@ -71,9 +72,13 @@ import org.jboss.logging.Logger;
 import org.jspecify.annotations.Nullable;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -200,9 +205,9 @@ public class VaultResource {
 	@Operation(summary = "list pending access grants the caller could perform, grouped by vault",
 			description = """
 					Long-polling endpoint for the automatic access grant flow. Returns members without an access token on
-					vaults the caller holds a token for (i.e. can decrypt and therefore re-share). Vault owners are excluded,
-					because automatic grants don't carry the recovery key owners need. The Web-of-Trust decision and the
-					vault's encrypted trust threshold / enabled flag are evaluated client-side — the server cannot
+					vaults the caller holds a token for (i.e. can decrypt and therefore re-share) and has access to. Vault owners
+					are excluded, because automatic grants don't carry the recovery key owners need. The Web-of-Trust decision and
+					the vault's encrypted trust threshold / enabled flag are evaluated client-side — the server cannot
 					see them, and the recursive WoT view would be too costly to join here. Returns immediately if such
 					pending grants exist; otherwise blocks up to `wait` seconds and returns the next snapshot (or an empty
 					map on timeout). The client avoids re-evaluating candidates it has already ruled out (and backs off when
@@ -506,7 +511,7 @@ public class VaultResource {
 			}
 			return response.build();
 		} catch (NoResultException _) {
-			eventLogger.logVaultKeyRetrieved(Instant.now(), jwt.getSubject(), vaultId, VaultKeyRetrievedEvent.Result.UNAUTHORIZED, ipAddress, deviceId);
+			eventLogger.logVaultKeyRetrieved(Instant.now(), jwt.getSubject(), vaultId, VaultKeyRetrievedEvent.Result.UNAUTHORIZED, ipAddress, null); // device ownership is unverified, so don't attribute the attempt to it
 			return Response.status(Response.Status.FORBIDDEN.getStatusCode(), "Access to this device not granted").build();
 		}
 	}
@@ -594,16 +599,63 @@ public class VaultResource {
 		return vaultRepo.findByIdOptional(vaultId).map(Vault::getUvfMetadataFile).orElseThrow(NotFoundException::new);
 	}
 
-	@GET
-	@Path("/{vaultId}/uvf/jwks.json")
+	@PUT
+	@Path("/{vaultId}/uvf")
 	@RolesAllowed("user")
+	@VaultRole(value = VaultAccess.Role.OWNER, bypassForEmergencyAccess = true) // may throw 403
 	@Transactional
-	@Produces(MediaType.APPLICATION_JSON)
-	@Operation(summary = "get public vault keys", description = "retrieves a JWK Set containing public keys related to this vault")
-	@APIResponse(responseCode = "200")
-	@APIResponse(responseCode = "404", description = "unknown vault")
-	public String getUvfKeys(@PathParam("vaultId") UUID vaultId) {
-		return vaultRepo.findByIdOptional(vaultId).map(Vault::getUvfKeySet).orElseThrow(NotFoundException::new);
+	@Consumes(MediaType.APPLICATION_JSON)
+	@Operation(summary = "replaces the vault.uvf file and all access tokens",
+			description = "Replaces the vault.uvf file of a UVF vault, e.g. after recovering it with new key material, and atomically replaces all access tokens of the vault with the given ones. "
+					+ "Fails, if the stored file is not the one the client based its change on, i.e. if the SHA-256 digest (base64url, no padding) of the stored file differs from the given one.")
+	@APIResponse(responseCode = "204", description = "vault.uvf file and access tokens replaced")
+	@APIResponse(responseCode = "400", description = "not a UVF vault")
+	@APIResponse(responseCode = "402", description = "number of users granted access exceeds available license seats")
+	@APIResponse(responseCode = "403", description = "not a vault owner or emergency access council member")
+	@APIResponse(responseCode = "404", description = "vault or at least one user not found")
+	@APIResponse(responseCode = "409", description = "the stored vault.uvf file is not the one the change is based on")
+	public Response replaceUvfMetadata(@PathParam("vaultId") UUID vaultId, @Valid @NotNull UvfMetadataReplacementDto dto) {
+		var vault = vaultRepo.findByIdOptional(vaultId).orElseThrow(NotFoundException::new);
+		if (vault.getFormat() != Vault.Format.UVF || vault.getUvfMetadataFile() == null) {
+			throw new BadRequestException("Not a UVF vault.");
+		}
+		if (!MessageDigest.isEqual(sha256(vault.getUvfMetadataFile()), decodeDigest(dto.previousUvfMetadataFileDigest))) {
+			throw new ClientErrorException("vault.uvf has been changed in the meantime.", Response.Status.CONFLICT);
+		}
+		vault.setUvfMetadataFile(dto.uvfMetadataFile);
+		vaultRepo.persist(vault);
+		accessTokenRepo.deleteByVault(vaultId); // tokens for the previous key material are useless and must not be mistaken for a grant
+		grantAccessTokens(vaultId, dto.accessTokens, false);
+		return Response.noContent().build();
+	}
+
+	private static byte[] sha256(String data) {
+		try {
+			return MessageDigest.getInstance("SHA-256").digest(data.getBytes(StandardCharsets.UTF_8));
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException("SHA-256 is guaranteed to be supported", e);
+		}
+	}
+
+	private static byte[] decodeDigest(String base64url) {
+		try {
+			return Base64.getUrlDecoder().decode(base64url);
+		} catch (IllegalArgumentException e) {
+			throw new BadRequestException("Malformed digest.", e);
+		}
+	}
+
+	/**
+	 * Replacement of a vault's {@code vault.uvf} file together with the access tokens for its new key material.
+	 *
+	 * @param previousUvfMetadataFileDigest SHA-256 digest (base64url, no padding) of the {@code vault.uvf} file the replacement is based on
+	 * @param uvfMetadataFile               the new {@code vault.uvf} file
+	 * @param accessTokens                  the new access tokens by user ID, replacing all existing ones
+	 */
+	@RegisterForReflection // part of the REST API (de)serialized by Jackson; explicit, as the native image is not covered by tests
+	public record UvfMetadataReplacementDto(@JsonProperty("previousUvfMetadataFileDigest") @NotBlank String previousUvfMetadataFileDigest,
+											@JsonProperty("uvfMetadataFile") @NotBlank String uvfMetadataFile,
+											@JsonProperty("accessTokens") @NotEmpty Map<@ValidId String, @ValidJWE String> accessTokens) {
 	}
 
 	@POST
@@ -618,14 +670,6 @@ public class VaultResource {
 	@APIResponse(responseCode = "403", description = "not a vault owner or emergency access council member")
 	@APIResponse(responseCode = "404", description = "at least one user has not been found")
 	public Response grantAccess(@PathParam("vaultId") UUID vaultId, @NotEmpty Map<@ValidId String, @ValidJWE String> tokens) {
-		// check number of available seats
-		long occupiedSeats = effectiveVaultAccessRepo.countSeatOccupyingUsers();
-		long usersWithoutSeat = tokens.size() - effectiveVaultAccessRepo.countSeatsOccupiedByUsers(tokens.keySet().stream().toList());
-
-		if (occupiedSeats + usersWithoutSeat > license.getEntitlements().seats()) {
-			throw new PaymentRequiredException("Number of effective vault users greater than or equal to the available license seats");
-		}
-
 		grantAccessTokens(vaultId, tokens, false);
 		return Response.ok().build();
 	}
@@ -639,6 +683,7 @@ public class VaultResource {
 	@Operation(summary = "adds user-specific vault keys via the automatic access grant flow", description = "Stores one or more user-vaultkey-tuples, as defined in the request body ({user1: token1, user2: token2, ...}). Vault owners can't be granted access this way.")
 	@APIResponse(responseCode = "200", description = "all keys stored")
 	@APIResponse(responseCode = "400", description = "at least one target user is not awaiting an automatic access grant for this vault")
+	@APIResponse(responseCode = "402", description = "number of users granted access exceeds available license seats")
 	@APIResponse(responseCode = "403", description = "not a vault member")
 	@APIResponse(responseCode = "404", description = "at least one user has not been found")
 	public Response autoGrantAccess(@PathParam("vaultId") UUID vaultId, @NotEmpty Map<@ValidId String, @ValidJWE String> tokens) {
@@ -666,8 +711,15 @@ public class VaultResource {
 	 * @param vaultId   the vault to grant access to
 	 * @param tokens    map from user id to the per-user-encrypted vault key
 	 * @param automatic whether the grant is performed by the automatic access grant flow (recorded in the audit log)
+	 * @throws PaymentRequiredException if the grant would exceed the available license seats
 	 */
 	private void grantAccessTokens(UUID vaultId, Map<String, String> tokens, boolean automatic) {
+		long occupiedSeats = effectiveVaultAccessRepo.countSeatOccupyingUsers();
+		long usersWithoutSeat = tokens.size() - effectiveVaultAccessRepo.countSeatsOccupiedByUsers(tokens.keySet().stream().toList());
+		if (occupiedSeats + usersWithoutSeat > license.getEntitlements().seats()) {
+			throw new PaymentRequiredException("Number of effective vault users greater than or equal to the available license seats");
+		}
+
 		var vault = vaultRepo.findById(vaultId); // should always be found, since @VaultRole filter would have triggered
 		for (var entry : tokens.entrySet()) {
 			var userId = entry.getKey();
@@ -739,13 +791,14 @@ public class VaultResource {
 	@Produces(MediaType.APPLICATION_JSON)
 	@Transactional
 	@Operation(summary = "creates or updates a vault",
-			description = "Creates or updates a vault with the given vault id. The creationTime in the vaultDto is always ignored. The archived field is always ignored (use the dedicated endpoint). On creation, the current server time is used. On update, only the name and description fields are considered.")
+			description = "Creates or updates a vault with the given vault id. The id and creationTime in the vaultDto are always ignored. The archived field is always ignored (use the dedicated endpoint). On creation, the current server time is used. The format and the UVF metadata file are fixed on creation. On update, only the name, description and emergency key shares are considered.")
 	// / start katta extension
 	@Parameter(name = "minio", in = ParameterIn.QUERY, description = "controls the MinIO STS protocol mapper in Keycloak: true creates/updates it, false deletes it, unset leaves it untouched")
 	@Parameter(name = "aws", in = ParameterIn.QUERY, description = "controls the AWS STS protocol mapper in Keycloak: true creates/updates it, false deletes it, unset leaves it untouched")
 	// \ end katta extension
 	@APIResponse(responseCode = "200", description = "existing vault updated")
 	@APIResponse(responseCode = "201", description = "new vault created")
+	@APIResponse(responseCode = "400", description = "the given format contradicts the presence of a UVF metadata file")
 	@APIResponse(responseCode = "402", description = "number of licensed seats is exceeded")
 	public Response createOrUpdate(
 			@PathParam("vaultId") UUID vaultId, @Valid @NotNull VaultDto vaultDto
@@ -768,8 +821,11 @@ public class VaultResource {
 			}
 			// create new vault:
 			vault = new Vault();
-			vault.setId(vaultDto.id);
+			vault.setId(vaultId);
 			vault.setCreationTime(Instant.now().truncatedTo(ChronoUnit.MILLIS));
+			// format and metadata file are fixed on creation:
+			vault.setFormat(requireConsistentFormat(vaultDto));
+			vault.setUvfMetadataFile(vaultDto.uvfMetadataFile);
 		}
 		// set regardless of whether vault is new or existing:
 		vault.setName(vaultDto.name);
@@ -777,8 +833,6 @@ public class VaultResource {
 		var oldEmergencyKeyShares = vault.getEmergencyKeyShares().values();
 		vault.setRequiredEmergencyKeyShares(vaultDto.requiredEmergencyKeyShares);
 		vault.setEmergencyKeyShares(vaultDto.emergencyKeyShares);
-		vault.setUvfMetadataFile(vaultDto.uvfMetadataFile);
-		vault.setUvfKeySet(vaultDto.uvfKeySet);
 
 
 		// / start katta extension
@@ -884,6 +938,15 @@ public class VaultResource {
 		return Response.ok(VaultDto.fromEntity(vault), MediaType.APPLICATION_JSON).build();
 	}
 
+	// The format of a new vault is what the presence of a UVF metadata file implies. Clients may state it, but not contradict it.
+	private static Vault.Format requireConsistentFormat(VaultDto vaultDto) {
+		var impliedFormat = vaultDto.uvfMetadataFile == null ? Vault.Format.VAULT_FORMAT_8 : Vault.Format.UVF;
+		if (vaultDto.format != null && vaultDto.format != impliedFormat) {
+			throw new BadRequestException("Vault format %s contradicts the %s of a UVF metadata file.".formatted(vaultDto.format, vaultDto.uvfMetadataFile == null ? "absence" : "presence"));
+		}
+		return impliedFormat;
+	}
+
 	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record VaultDto(@JsonProperty("id") @NotNull UUID id,
 						   @JsonProperty("name") @NoHtmlOrScriptChars @NotBlank String name,
@@ -892,8 +955,8 @@ public class VaultResource {
 						   @JsonProperty("archived") boolean archived,
 						   @JsonProperty("requiredEmergencyKeyShares") @Min(0) int requiredEmergencyKeyShares,
 						   @JsonProperty("emergencyKeyShares") @NotNull Map<String, String> emergencyKeyShares,
+						   @JsonProperty("format") Vault.@Nullable Format format, // always present in responses; in requests only considered when creating a vault, where it may be omitted
 						   @JsonProperty("uvfMetadataFile") @Nullable String uvfMetadataFile,
-						   @JsonProperty("uvfKeySet") @Nullable String uvfKeySet,
 						   // Legacy properties ("Vault Admin Password"):
 						   @JsonProperty("masterkey") @OnlyBase64Chars @Nullable String masterkey, @JsonProperty("iterations") @Nullable Integer iterations, @JsonProperty("salt") @OnlyBase64Chars @Nullable String salt,
 						   @JsonProperty("authPublicKey") @OnlyBase64Chars @Nullable String authPublicKey, @JsonProperty("authPrivateKey") @OnlyBase64Chars @Nullable String authPrivateKey
@@ -901,8 +964,9 @@ public class VaultResource {
 
 		public static VaultDto fromEntity(Vault entity) {
 			return new VaultDto(entity.getId(), entity.getName(), entity.getCreationTime().truncatedTo(ChronoUnit.MILLIS), entity.getDescription(), entity.isArchived(), entity.getRequiredEmergencyKeyShares(), entity.getEmergencyKeyShares(),
+					entity.getFormat(),
 					// uvf:
-					entity.getUvfMetadataFile(), entity.getUvfKeySet(),
+					entity.getUvfMetadataFile(),
 					// legacy properties:
 					entity.getMasterkey(), entity.getIterations(), entity.getSalt(), entity.getAuthenticationPublicKey(), entity.getAuthenticationPrivateKey());
 		}

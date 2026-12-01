@@ -1,4 +1,4 @@
-import { base64 } from '@scure/base';
+import { base64, base64urlnopad } from '@scure/base';
 import AxiosStatic, { AxiosHeaders, AxiosRequestConfig, AxiosResponse } from 'axios';
 import { JdenticonConfig, toSvg } from 'jdenticon';
 import authPromise from './auth';
@@ -52,12 +52,27 @@ export type VaultDto = {
   authPublicKey?: string;
   authPrivateKey?: string;
 
-  uvfMetadataFile?: string;
-  uvfKeySet?: string;
+  format: VaultFormat;
+  uvfMetadataFile?: string; // present if and only if format is 'UVF'
 };
 
-export function isUvfVault(v: VaultDto): v is VaultDto & { uvfMetadataFile: string; uvfKeySet: string } {
-  return typeof v.uvfMetadataFile === 'string' && typeof v.uvfKeySet === 'string';
+export type VaultFormat = 'VAULT_FORMAT_8' | 'UVF';
+
+/**
+ * Tells whether the given vault is a UVF vault. The format is claimed by the server and merely selects how the vault's key material is processed. It is not a reason
+ * to trust any key: the keys of either format authenticate what they are used for.
+ * @param v a vault
+ * @returns `true` for a UVF vault, `false` for a Vault Format 8 vault
+ * @throws Error if a UVF vault lacks its metadata file
+ */
+export function isUvfVault(v: VaultDto): v is VaultDto & { format: 'UVF', uvfMetadataFile: string } {
+  if (v.format !== 'UVF') {
+    return false;
+  } else if (typeof v.uvfMetadataFile !== 'string') {
+    throw new Error('UVF vault lacks its metadata file.');
+  } else {
+    return true;
+  }
 }
 
 export type DeviceDto = {
@@ -99,6 +114,7 @@ export type UserDto = {
   firstName?: string;
   lastName?: string;
   enabled: boolean;
+  onboardingCompleted?: boolean;
   language?: string;
   devices: DeviceDto[];
   accessibleVaults: VaultDtoWithRole[];
@@ -115,6 +131,7 @@ export type UserDtoWithCounts = UserDto & {
 };
 
 export type UserDtoWithDetails = UserDto & {
+  onboardingCompleted: boolean;
   groups: GroupDto[];
   devices: DeviceDto[];
   legacyDevices: DeviceDto[];
@@ -237,6 +254,17 @@ export type RecoveryProcessDto = (RecoveryProcessSetNewOwner | RecoveryProcessCh
   recoveredKeyShares: {
     [councilMemberId: string]: RecoveredKeyShareDto
   }
+};
+
+export type EntitlementsDto = {
+  seats: number;
+  showTrialHint: boolean;
+  auditLogRetentionDays: number;
+  emergencyAccessEnabled: boolean;
+  keycloakAccessEnabled: boolean;
+  iosLicense?: string;
+  androidLicense?: string;
+  desktopLicense?: string;
 };
 
 export class LicenseUserInfoDto {
@@ -529,6 +557,25 @@ class VaultService {
       .catch((error) => rethrowAndConvertIfExpected(error, 402, 403));
   }
 
+  /**
+   * Replaces the `vault.uvf` file of a UVF vault, e.g. after recovering it with new key material, together with all of its access tokens.
+   * @param vaultId The vault
+   * @param previousUvfMetadataFile The `vault.uvf` file the new one is based on; the change is rejected if the stored file differs
+   * @param uvfMetadataFile The new `vault.uvf` file
+   * @param grants The access tokens for the new key material, replacing all existing ones
+   * @throws {ConflictError} if the stored file is not the one the new one is based on
+   */
+  public async replaceUvfMetadata(vaultId: string, previousUvfMetadataFile: string, uvfMetadataFile: string, ...grants: AccessGrant[]): Promise<void> {
+    const previousDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', UTF8.encode(previousUvfMetadataFile)));
+    const body = {
+      previousUvfMetadataFileDigest: base64urlnopad.encode(previousDigest),
+      uvfMetadataFile: uvfMetadataFile,
+      accessTokens: Object.fromEntries(grants.map(grant => [grant.userId, grant.token]))
+    };
+    await axiosAuth.put(`/vaults/${vaultId}/uvf`, body)
+      .catch((error) => rethrowAndConvertIfExpected(error, 400, 402, 403, 404, 409));
+  }
+
   public async grantAccess(vaultId: string, ...grants: AccessGrant[]) {
     const body = grants.reduce<Record<string, string>>((accumulator, curr) => {
       accumulator[curr.userId] = curr.token;
@@ -656,6 +703,10 @@ class UserService {
 
   public async putMe(dto?: UserDto): Promise<void> {
     return axiosAuth.put('/users/me', dto);
+  }
+
+  public async setMyOnboardingCompleted(onboardingCompleted: boolean): Promise<void> {
+    await axiosAuth.put('/users/me/onboarding-completed', String(onboardingCompleted), { headers: { 'Content-Type': 'text/plain' } });
   }
 
   public async me(withDevices: boolean = false, addFallbackPictures: boolean = true): Promise<UserDto> {
@@ -793,6 +844,10 @@ class LicenseService {
       const gracePeriodEndsAt = response.data.gracePeriodEndsAt ? new Date(response.data.gracePeriodEndsAt) : undefined;
       return new LicenseUserInfoDto(response.data.licensedSeats, response.data.usedSeats, expiresAt, gracePeriodEndsAt);
     });
+  }
+
+  public async getEntitlements(): Promise<EntitlementsDto> {
+    return axiosAuth.get<EntitlementsDto>('/license/entitlements').then(response => response.data);
   }
 
   public async installTrial(hubId: string, licenseKey: string): Promise<void> {

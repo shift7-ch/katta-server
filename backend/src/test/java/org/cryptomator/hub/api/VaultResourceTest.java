@@ -84,7 +84,7 @@ class VaultResourceTest {
 	@CsvSource({"false,false", "false,true", "true,false", "true,true"})
 	public void testCreateOrUpdate(final boolean minio, final boolean aws) {
 		final UUID vaultId = UUID.randomUUID();
-		var vaultDto = new VaultResource.VaultDto(vaultId, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 4", false, 0, Map.of(), "uvfMetadata3", "uvfKeySet3", "masterkey3", 42, "NaCl", "authPubKey3", "authPrvKey3");
+		var vaultDto = new VaultResource.VaultDto(vaultId, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 4", false, 0, Map.of(), Vault.Format.UVF, "uvfMetadata3", "masterkey3", 42, "NaCl", "authPubKey3", "authPrvKey3");
 
 		vaultResource.createOrUpdate(vaultId, vaultDto, minio, aws);
 
