@@ -41,6 +41,7 @@ class VaultResourceTest {
 	private final VaultAccess.Repository vaultAccessRepo = Mockito.mock(VaultAccess.Repository.class);
 
 	private final LicenseHolder license = Mockito.mock(LicenseHolder.class);
+	private final VaultService vaultService = Mockito.mock(VaultService.class);
 	private final KeycloakCryptomatorVaultsHelper keycloakCryptomatorVaultsHelper = Mockito.mock(KeycloakCryptomatorVaultsHelper.class);
 	private final KattaConfig kattaConfig = Mockito.mock(KattaConfig.class);
 	private final Event<VaultMembersJoined> vaultMembersJoinedEvent = Mockito.mock();
@@ -68,7 +69,7 @@ class VaultResourceTest {
 				return null;
 			}
 		};
-		vaultResource = new VaultResource(eventLogger, null, null, groupRepo, userRepo, null, effectiveVaultAccessRepo, null, vaultRepo, vaultAccessRepo, jwt, license, null, null, null, vaultMembersJoinedEvent, kattaConfig, keycloakCryptomatorVaultsHelper);
+		vaultResource = new VaultResource(eventLogger, null, null, groupRepo, userRepo, null, effectiveVaultAccessRepo, null, vaultRepo, vaultAccessRepo, jwt, license, null, null, null, vaultMembersJoinedEvent, vaultService, kattaConfig, keycloakCryptomatorVaultsHelper);
 
 		final User user = Mockito.mock(User.class);
 		Mockito.when(userRepo.findById("alice")).thenReturn(user);
