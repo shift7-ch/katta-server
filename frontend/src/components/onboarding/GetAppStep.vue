@@ -25,7 +25,7 @@ const { t } = i18n.global;
 const steps = [
   { icon: ArrowDownTrayIcon, labelKey: 'onboarding.getApp.step1' },
   // the file name is passed as a parameter so translators cannot accidentally localize it
-  { icon: FolderOpenIcon, labelKey: 'onboarding.getApp.step2', labelArgs: ['vault.cryptomator'] },
+  { icon: FolderOpenIcon, labelKey: 'onboarding.getApp.step2', labelArgs: ['vault.uvf'] },
   { icon: KeyIcon, labelKey: 'onboarding.getApp.step3' }
 ];
 </script>
