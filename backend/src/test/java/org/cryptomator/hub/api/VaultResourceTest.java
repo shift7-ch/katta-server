@@ -41,6 +41,7 @@ class VaultResourceTest {
 	private final VaultAccess.Repository vaultAccessRepo = Mockito.mock(VaultAccess.Repository.class);
 
 	private final LicenseHolder license = Mockito.mock(LicenseHolder.class);
+	private final VaultService vaultService = Mockito.mock(VaultService.class);
 	private final KeycloakCryptomatorVaultsHelper keycloakCryptomatorVaultsHelper = Mockito.mock(KeycloakCryptomatorVaultsHelper.class);
 	private final KattaConfig kattaConfig = Mockito.mock(KattaConfig.class);
 	private final Event<VaultMembersJoined> vaultMembersJoinedEvent = Mockito.mock();
@@ -68,7 +69,7 @@ class VaultResourceTest {
 				return null;
 			}
 		};
-		vaultResource = new VaultResource(eventLogger, null, null, groupRepo, userRepo, null, effectiveVaultAccessRepo, null, vaultRepo, vaultAccessRepo, jwt, license, null, null, null, vaultMembersJoinedEvent, kattaConfig, keycloakCryptomatorVaultsHelper);
+		vaultResource = new VaultResource(eventLogger, null, null, groupRepo, userRepo, null, effectiveVaultAccessRepo, null, vaultRepo, vaultAccessRepo, jwt, license, null, null, null, vaultMembersJoinedEvent, vaultService, kattaConfig, keycloakCryptomatorVaultsHelper);
 
 		final User user = Mockito.mock(User.class);
 		Mockito.when(userRepo.findById("alice")).thenReturn(user);
@@ -84,7 +85,7 @@ class VaultResourceTest {
 	@CsvSource({"false,false", "false,true", "true,false", "true,true"})
 	public void testCreateOrUpdate(final boolean minio, final boolean aws) {
 		final UUID vaultId = UUID.randomUUID();
-		var vaultDto = new VaultResource.VaultDto(vaultId, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 4", false, 0, Map.of(), "uvfMetadata3", "uvfKeySet3", "masterkey3", 42, "NaCl", "authPubKey3", "authPrvKey3");
+		var vaultDto = new VaultResource.VaultDto(vaultId, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 4", false, 0, Map.of(), Vault.Format.UVF, "uvfMetadata3", "masterkey3", 42, "NaCl", "authPubKey3", "authPrvKey3");
 
 		vaultResource.createOrUpdate(vaultId, vaultDto, minio, aws);
 
