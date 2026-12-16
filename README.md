@@ -20,7 +20,8 @@ During development, run Quarkus from the `backend` directory as explained in [it
 
 ### Custom Keycloak Image
 
-We add a custom Katta theme to the base Keycloak image, as explained in [its README file](keycloak/README.md).
+We add a custom theme to the base keycloak image. It is maintained and released in the [shift7-ch/keycloak](https://github.com/shift7-ch/keycloak) repository.
+
 Katta relies on Keycloak's [Standard Token Exchange (V2)](https://www.keycloak.org/securing-apps/token-exchange#_standard-token-exchange)
 as per [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html) to obtain vault-specific tokens for STS/S3 calls. The `keycloak`
 module contains integration tests verifying this setup.
