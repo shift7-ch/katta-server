@@ -318,7 +318,8 @@
       "name": "Cryptomator App",
       "enabled": true,
       "redirectUris": [
-        "http://127.0.0.1/*"
+        "http://127.0.0.1/*",
+        "x-katta-action:oauth"
       ],
       "webOrigins": [
         "+"
