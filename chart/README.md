@@ -35,15 +35,13 @@ All values are documented in `values.yaml` and validated against `values.schema.
 
 For a local demo with bundled MinIO and pre-seeded storage profiles, see [`deploy/helm/demo/`](../deploy/helm/demo/README.md).
 
-## Verify Published Chart (Signature + Provenance)
-
-This chart contains a OCI chart signature, which can be verified as follows (assuming chart version `0.0.0-f9b88f4`):
+This chart contains a OCI chart signature, which can be verified as follows (assuming chart version `1.0.0`):
 
 ```bash
 cosign verify \
   --certificate-identity-regexp 'https://github.com/shift7-ch/katta-server/.github/workflows/helm-chart.yml@refs/(heads|tags)/.+' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/shift7-ch/charts/katta-server:0.0.0-f9b88f4
+  ghcr.io/shift7-ch/charts/katta-server:1.0.0
 ```
 
 You can additionally inspect provenance attestations:
@@ -53,5 +51,5 @@ cosign verify-attestation \
   --type https://slsa.dev/provenance/v1 \
   --certificate-identity-regexp 'https://github.com/shift7-ch/katta-server/.github/workflows/helm-chart.yml@refs/(heads|tags)/.+' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/shift7-ch/charts/katta-server:0.0.0-f9b88f4
+  ghcr.io/shift7-ch/charts/katta-server:1.0.0
 ```

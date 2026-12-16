@@ -20,6 +20,7 @@ import org.hibernate.annotations.Immutable;
 
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -80,6 +81,11 @@ import java.util.stream.Stream;
 		FROM EffectiveVaultAccess eva
 		WHERE eva.id.vaultId = :vaultId AND eva.id.authorityId = :authorityId
 		""")
+@NamedQuery(name = "EffectiveVaultAccess.findAuthorityIdsWithAccess", query = """
+		SELECT DISTINCT eva.id.authorityId
+		FROM EffectiveVaultAccess eva
+		WHERE eva.id.vaultId = :vaultId AND eva.id.authorityId IN :authorityIds
+		""")
 @NamedQuery(name = "EffectiveVaultAccess.findUsersWithoutAccessTokens", query = """
 		SELECT u, eva.id.role
 		FROM User u
@@ -95,6 +101,7 @@ import java.util.stream.Stream;
 			INNER JOIN eva.authority u
 			INNER JOIN Vault v ON v.id = eva.id.vaultId
 			INNER JOIN AccessToken callerToken ON callerToken.id.vaultId = eva.id.vaultId AND callerToken.id.userId = :currentUser
+			INNER JOIN EffectiveVaultAccess callerAccess ON callerAccess.id.vaultId = eva.id.vaultId AND callerAccess.id.authorityId = :currentUser
 			LEFT JOIN AccessToken token ON token.id.vaultId = eva.id.vaultId AND token.id.userId = u.id
 			WHERE v.archived = false AND token.vault IS NULL AND u.ecdhPublicKey IS NOT NULL AND u.enabled
 			GROUP BY eva.id.vaultId, eva.id.authorityId
@@ -188,6 +195,20 @@ public class EffectiveVaultAccess {
 		}
 
 		/**
+		 * Finds those of the given authorities that have effective access to the given vault, be it directly or via a group.
+		 *
+		 * @param vaultId      ID of a vault
+		 * @param authorityIds IDs of the users or groups to check
+		 * @return the IDs of the given authorities that have any role on the vault
+		 */
+		public Set<String> findAuthorityIdsWithAccess(UUID vaultId, Collection<String> authorityIds) {
+			return Batch.of(200).run(Set.copyOf(authorityIds), new HashSet<String>(), (batch, result) -> {
+				result.addAll(find("#EffectiveVaultAccess.findAuthorityIdsWithAccess", Map.of("vaultId", vaultId, "authorityIds", batch)).project(String.class).list());
+				return result;
+			});
+		}
+
+		/**
 		 * Finds enabled users with a key pair who have effective access to the given vault but no access token for it yet.
 		 *
 		 * @param vaultId ID of a vault
@@ -203,14 +224,14 @@ public class EffectiveVaultAccess {
 
 		/**
 		 * Finds the pending access grants the given user could perform, grouped by vault id. Limited to vaults the user
-		 * holds an access token for (i.e. can decrypt and therefore re-share). Vault owners are excluded, because automatic
-		 * grants don't carry the recovery key owners need. The Web-of-Trust decision and the vault's
+		 * holds an access token for (i.e. can decrypt and therefore re-share) and has effective access to. Vault owners are
+		 * excluded, because automatic grants don't carry the recovery key owners need. The Web-of-Trust decision and the vault's
 		 * own (encrypted, tamper-proof) trust threshold / enabled flag are evaluated client-side — deliberately not here:
 		 * the {@code effective_wot} view is a recursive transitive-closure computation that would be too costly to join
 		 * on this long-poll hot path, and the client already avoids re-evaluating ruled-out candidates via its blocklists.
 		 *
 		 * @param currentUserId ID of the currently logged-in user
-		 * @return ids of vault members (excluding owners) who have no access token yet, on vaults the user can decrypt, grouped by vault id
+		 * @return ids of vault members (excluding owners) who have no access token yet, grouped by vault id
 		 * @see #findMembersWithoutAccessTokensForVault(UUID)
 		 */
 		public Map<UUID, Set<String>> findMembersWithoutAccessTokens(String currentUserId) {
