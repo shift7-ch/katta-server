@@ -93,7 +93,7 @@ public class ConfigResource {
 		var authUri = replacePrefix(oidcConfData.getAuthorizationUri(), trimTrailingSlash(internalRealmUrl), publicRealmUri);
 		var tokenUri = replacePrefix(oidcConfData.getTokenUri(), trimTrailingSlash(internalRealmUrl), publicRealmUri);
 
-		return new ConfigDto(keycloakPublicUrl, keycloakRealm, keycloakClientIdHub, keycloakClientIdCryptomator, authUri, tokenUri, Instant.now().truncatedTo(ChronoUnit.MILLIS), API_LEVEL, license.getEntitlements(), billingUrl, licenseApiUrl, license.isSetupRequired()
+		return new ConfigDto(keycloakPublicUrl, keycloakRealm, keycloakClientIdHub, keycloakClientIdCryptomator, authUri, tokenUri, Instant.now().truncatedTo(ChronoUnit.MILLIS), API_LEVEL, billingUrl, licenseApiUrl, license.isSetupRequired()
 				// / start katta extension
 				, keycloakClientIdCryptomatorVaults
 				, settingsRepo.get().getHubId()
@@ -126,7 +126,6 @@ public class ConfigResource {
 							@JsonProperty("keycloakClientIdHub") @NotNull String keycloakClientIdHub, @JsonProperty("keycloakClientIdCryptomator") @NotNull String keycloakClientIdCryptomator,
 							@JsonProperty("keycloakAuthEndpoint") @NotNull String authEndpoint, @JsonProperty("keycloakTokenEndpoint") @NotNull String tokenEndpoint,
 							@JsonProperty("serverTime") @NotNull Instant serverTime, @JsonProperty("apiLevel") @NotNull Integer apiLevel,
-							@JsonProperty("entitlements") @NotNull HubLicenseEntitlements entitlements,
 							@JsonProperty("billingUrl") @NotNull String billingUrl,
 							@JsonProperty("licenseApiUrl") @NotNull String licenseApiUrl,
 							@JsonProperty("licenseSetupRequired") boolean licenseSetupRequired

@@ -11,6 +11,7 @@ import io.quarkus.test.security.oidc.OidcSecurity;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
 import org.cryptomator.hub.api.VaultResource;
+import org.cryptomator.hub.entities.Vault;
 import org.cryptomator.hub.license.HubLicenseEntitlements;
 import org.cryptomator.hub.license.LicenseHolder;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -87,7 +88,7 @@ public class VaultResourceKeycloakIT {
         @DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100007777 returns 201")
         public void testCreateVault1() {
             var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100007777");
-            var vaultDto = new VaultResource.VaultDto(uuid, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 3", false, 0, Map.of(), "uvfMetadata3", "uvfKeySet3", "masterkey3", 42, "NaCl", "authPubKey3", "authPrvKey3");
+            var vaultDto = new VaultResource.VaultDto(uuid, "My Vault", Instant.parse("2112-12-21T21:12:21Z"), "Test vault 3", false, 0, Map.of(), Vault.Format.UVF, "uvfMetadata3", "masterkey3", 42, "NaCl", "authPubKey3", "authPrvKey3");
             given().contentType(ContentType.JSON).body(vaultDto)
                     .queryParam("minio", true)
                     .queryParam("aws", true)
@@ -104,7 +105,7 @@ public class VaultResourceKeycloakIT {
         @DisplayName("PUT /vaults/7E57C0DE-0000-4000-8000-000100007777 returns 200, updating only name, description and archive flag")
         public void testUpdateVault() {
             var uuid = UUID.fromString("7E57C0DE-0000-4000-8000-000100007777");
-            var vaultDto = new VaultResource.VaultDto(uuid, "VaultUpdated", Instant.parse("2222-11-11T11:11:11Z"), "Vault updated.", true, 0, Map.of(), "doNotUpdateEither", "doNotUpdateEither", "doNotUpdateEither", 27, "doNotUpdateEither", "doNotUpdateEither", "doNotUpdateEither");
+            var vaultDto = new VaultResource.VaultDto(uuid, "VaultUpdated", Instant.parse("2222-11-11T11:11:11Z"), "Vault updated.", true, 0, Map.of(), Vault.Format.VAULT_FORMAT_8, "doNotUpdateEither", "doNotUpdateEither", 27, "doNotUpdateEither", "doNotUpdateEither", "doNotUpdateEither");
             given().contentType(ContentType.JSON)
                     .body(vaultDto)
                     .when().put("/vaults/{vaultId}", "7E57C0DE-0000-4000-8000-000100007777")

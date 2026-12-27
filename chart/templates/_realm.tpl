@@ -92,22 +92,37 @@
       "client": "cryptomatorhub",
       "roles": [
         "user",
+        "create-vaults",
         "admin"
       ]
     },
     {
-      "client": "cryptomatorhub-system",
+      "client": "cryptomator",
       "roles": [
-        "admin"
+        "user",
+        {{- /* / katta start addition: the desktop client creates vaults */}}
+        "create-vaults"
+        {{- /* \ katta end addition */}}
       ]
     }
   ],
+  "clientScopeMappings": {
+    "realm-management": [
+      {
+        "client": "cryptomatorhub-system",
+        "roles": [
+          "realm-admin"
+        ]
+      }
+    ]
+  },
   "clients": [
     {{- $hubPublicUrl := trimSuffix "/" .Values.urls.hub.public -}}
     {
       "clientId": "cryptomatorhub",
       "serviceAccountsEnabled": false,
       "publicClient": true,
+      "fullScopeAllowed": false,
       "name": "Katta Server",
       "enabled": true,
       "redirectUris": [
@@ -154,7 +169,8 @@
       "clientId": "cryptomator",
       "serviceAccountsEnabled": false,
       "publicClient": true,
-      "name": "Cryptomator App",
+      "fullScopeAllowed": false,
+      "name": "Katta Client",
       "enabled": true,
       "redirectUris": [
         "http://127.0.0.1/*",
@@ -255,6 +271,10 @@
       "clientId": "cryptomatorhub-system",
       "serviceAccountsEnabled": true,
       "publicClient": false,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": [
+        "kc-admin-api"
+      ],
       "name": "Katta Server System",
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
